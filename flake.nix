@@ -3,187 +3,162 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    nixpkgs-master.url = "github:NixOS/nixpkgs/master";
-    # Remove this when new version of https://github.com/executablebooks/sphinx-book-theme is out and added in nixpkgs
-    # See https://github.com/executablebooks/sphinx-book-theme/issues/592
-    # See https://github.com/NixOS/nixpkgs/pull/187401
-    nixpkgs-pydata-sphinx-theme.url = "github:NixOS/nixpkgs?rev=19d31fc041778c7d969b04b18b1e3cb91a804c6b";
-    flake-utils.url = "github:numtide/flake-utils";
+    flake-parts.url = "github:hercules-ci/flake-parts";
   };
 
-  outputs = {
-    self,
-    nixpkgs,
-    flake-utils,
-    nixpkgs-pydata-sphinx-theme,
-    ...
-  } @ inputs:
-    flake-utils.lib.eachDefaultSystem (system: let
-      version = self.shortRev or self.lastModifiedDate;
+  outputs =
+    inputs:
+    inputs.flake-parts.lib.mkFlake { inherit inputs; } {
+      systems = inputs.nixpkgs.lib.systems.flakeExposed;
 
-      overlays = [
-        (final: prev: {
-          master = import inputs.nixpkgs-master {
-            inherit (final) config;
-            system = "${prev.system}";
-          };
-        })
-        (final: prev: {
-          pydata-sphinx-theme = import inputs.nixpkgs-pydata-sphinx-theme {
-            inherit (final) config;
-            system = "${prev.system}";
-          };
-        })
-      ];
+      perSystem =
+        {
+          pkgs,
+          self',
+          system,
+          ...
+        }:
+        let
+          version = inputs.self.shortRev or inputs.self.lastModifiedDate;
 
-      pkgs = import nixpkgs {
-        inherit overlays system;
-        config = {
-          allowUnfreePredicate = pkg: true;
-        };
-      };
+          tex = pkgs.texliveFull.withPackages (
+            ps: with ps; [
+              latex-bin
+              latexmk
+              epstopdf
+            ]
+          );
 
-      tex = pkgs.texlive.combine {
-        inherit (pkgs.texlive) scheme-full latex-bin latexmk epstopdf;
-      };
-
-      # Custom sphinxcontrib-tikz with a patch. Is it really needed?
-      #
-      # tikzDrv = pkgs.python310Packages.sphinxcontrib-tikz.overrideAttrs (attrs: {
-      #   patches = (attrs.patches or []) ++ [
-      #     (pkgs.fetchpatch {
-      #       url = "https://github.com/sphinx-contrib/tikz/commit/0c7961ee6c5e1651bb117877a53203feea82e5dc.patch";
-      #       sha256 = "xqIsOFc6NaOffbEfQkuy0h4Ya0dE6m7B+vtMzirQMMs=";
-      #     })
-      #   ];
-      # });
-
-      sphinx = pkgs.pydata-sphinx-theme.python3.withPackages (pp: [
-        pp.pyenchant
-        pp.readthedocs-sphinx-ext
-        pp.recommonmark
-        pp.sphinx_rtd_theme
-        pp.sphinx-book-theme
-        pp.sphinxcontrib-spelling
-        pp.sphinxcontrib-tikz
-      ]);
-
-      documentProperties = {
-        name = "cnp3";
-        inputs = [
-          # Core derivations
-          pkgs.coreutils
-          pkgs.gnumake
-          pkgs.pandoc
-          pkgs.plantuml
-          pkgs.nixpkgs-fmt
-          pkgs.nixfmt
-          pkgs.inkscape
-          pkgs.netpbm
-          pkgs.poppler_utils
-          pkgs.dejavu_fonts
-          pkgs.pgfplots
-          pkgs.imagemagick
-          pkgs.mscgen
-          # Custom derivations
-          tex
-          sphinx
-          (pkgs.python3Packages.sphinxcontrib-mscgen.overrideAttrs (attrs: {
-            inherit sphinx;
-            patches =
-              (attrs.patches or [])
-              ++ [
-                # https://github.com/sphinx-contrib/mscgen/commit/26bc79a8b6e16093411092775d514cda6354ce6e
-                #  small fix for build problem
+          sphinx = pkgs.python3.withPackages (pp: [
+            pp.pyenchant
+            pp.recommonmark
+            pp.sphinx-rtd-theme
+            pp.sphinx-book-theme
+            pp.sphinxcontrib-spelling
+            pp.sphinxcontrib-tikz
+            (pp.sphinxcontrib-mscgen.overrideAttrs (attrs: {
+              patches = (attrs.patches or [ ]) ++ [
+                # https://github.com/sphinx-contrib/mscgen/commit/4dfa974b8b89155649c3e737e753195ae46a8645
+                # fix latex pdf output
+                # Since 2014 all builders have had the `imgpath` property, resulting in
+                # the `if hasattr(self.builder, 'imgpath'):` check being invalid.
+                # Place outputs in the same location regardless of the output format, and
+                # use the `format` variable directly when determing whether we need to go
+                # through the intermediate `.eps` file format.
+                # Remove when https://github.com/NixOS/nixpkgs/pull/602447 has landed.
                 (pkgs.fetchpatch {
-                  url = "https://github.com/sphinx-contrib/mscgen/commit/26bc79a8b6e16093411092775d514cda6354ce6e.patch";
-                  sha256 = "sqNIn4MFC+6Ai17czQUB8g9CmfHDobDF/jaIgf086AM=";
-                })
-                #  Update mscgen.py
-                (pkgs.fetchpatch {
-                  url = "https://github.com/sphinx-contrib/mscgen/commit/b71f74ebfbe70dad3970c2b0ec5350a70db6ec1f.patch";
-                  sha256 = "VbNoPGfN6DBVg4Kfjh14Q6awFm7LiuYdPZ6M8EEglgA=";
+                  url = "https://github.com/sphinx-contrib/mscgen/commit/4dfa974b8b89155649c3e737e753195ae46a8645.patch";
+                  hash = "sha256-rFePFrzO5jN9akBGmgeY1TvIX7nhdMiFXEz9gr1f/PQ=";
                 })
               ];
-          }))
-        ];
-      };
+            }))
+          ]);
 
-      pdf = pkgs.stdenvNoCC.mkDerivation {
-        name = documentProperties.name + "-pdf";
-        fullname = documentProperties.name + "-" + version;
-        src = self;
+          documentProperties = {
+            name = "cnp3";
+            inputs = [
+              # Core derivations
+              pkgs.coreutils
+              pkgs.gnumake
+              pkgs.pandoc
+              pkgs.plantuml
+              pkgs.nixpkgs-fmt
+              pkgs.nixfmt
+              pkgs.inkscape
+              pkgs.netpbm
+              pkgs.poppler-utils
+              pkgs.dejavu_fonts
+              pkgs.pgfplots
+              pkgs.imagemagick
+              pkgs.mscgen
+              # Custom derivations
+              tex
+              sphinx
 
-        nativeBuildInputs = documentProperties.inputs;
+            ];
+          };
 
-        buildPhase = ''
-          sphinx-build -M latexpdf . tmp
-        '';
+          pdf = pkgs.stdenvNoCC.mkDerivation {
+            name = documentProperties.name + "-pdf";
+            fullname = documentProperties.name + "-" + version;
+            src = inputs.self;
 
-        installPhase = ''
-          install -m 0644 -vD tmp/latex/CNP3.pdf $out
-        '';
-      };
+            nativeBuildInputs = documentProperties.inputs;
 
-      epub = pkgs.stdenvNoCC.mkDerivation {
-        name = documentProperties.name + "-epub";
-        fullname = documentProperties.name + "-" + version;
-        src = self;
+            buildPhase = ''
+              sphinx-build -M latexpdf . tmp
+            '';
 
-        nativeBuildInputs = documentProperties.inputs;
+            installPhase = ''
+              install -m 0644 -vD tmp/latex/CNP3.pdf $out
+            '';
+          };
 
-        buildPhase = ''
-          sphinx-build -b epub . tmp
-        '';
+          epub = pkgs.stdenvNoCC.mkDerivation {
+            name = documentProperties.name + "-epub";
+            fullname = documentProperties.name + "-" + version;
+            src = inputs.self;
 
-        installPhase = ''
-          install -m 0644 -vD tmp/epub/CNP3.epub $out
-        '';
-      };
+            nativeBuildInputs = documentProperties.inputs;
 
-      html = pkgs.stdenvNoCC.mkDerivation {
-        name = documentProperties.name + "-html";
-        fullname = documentProperties.name + "-" + version;
-        src = self;
+            buildPhase = ''
+              sphinx-build -b epub . tmp
+            '';
 
-        nativeBuildInputs = documentProperties.inputs;
+            installPhase = ''
+              install -m 0644 -vD tmp/epub/CNP3.epub $out
+            '';
+          };
 
-        buildPhase = ''
-          sphinx-build -b html . tmp
-        '';
+          html = pkgs.stdenvNoCC.mkDerivation {
+            name = documentProperties.name + "-html";
+            fullname = documentProperties.name + "-" + version;
+            src = inputs.self;
 
-        installPhase = "cp -r tmp/html/ $out";
-      };
+            nativeBuildInputs = documentProperties.inputs;
 
-      singlehtml = pkgs.stdenvNoCC.mkDerivation {
-        name = documentProperties.name + "-html";
-        fullname = documentProperties.name + "-" + version;
-        src = self;
+            buildPhase = ''
+              runHook preBuild
 
-        nativeBuildInputs = documentProperties.inputs;
+              sphinx-build -b html . $out
 
-        buildPhase = ''
-          sphinx-build -b singlehtml . tmp
-        '';
+              runHook postBuild
+            '';
+          };
 
-        installPhase = "cp -r tmp/ $out";
-      };
-    in {
-      formatter = pkgs.alejandra;
+          singlehtml = pkgs.stdenvNoCC.mkDerivation {
+            name = documentProperties.name + "-html";
+            fullname = documentProperties.name + "-" + version;
+            src = inputs.self;
 
-      # nix shell, nix build
-      packages = {
-        html = html;
-        pdf = pdf;
-        epub = epub;
-        singlehtml = singlehtml;
-        default = self.packages.${system}.pdf;
-      };
+            nativeBuildInputs = documentProperties.inputs;
 
-      # nix develop
-      devShell = pkgs.mkShellNoCC {
-        name = documentProperties.name;
-        buildInputs = documentProperties.inputs;
-      };
-    });
+            buildPhase = ''
+              runHook preBuild
+
+              sphinx-build -b singlehtml . $out
+
+              runHook postBuild
+            '';
+          };
+        in
+        {
+          # nix shell, nix build
+          packages = {
+            inherit
+              html
+              pdf
+              epub
+              singlehtml
+              ;
+            default = self'.packages.pdf;
+          };
+
+          # nix develop
+          devShells.default = pkgs.mkShellNoCC {
+            name = documentProperties.name;
+            buildInputs = documentProperties.inputs;
+          };
+        };
+    };
 }
