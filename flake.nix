@@ -29,29 +29,44 @@
             ]
           );
 
-          sphinx = pkgs.python3.withPackages (pp: [
+          python = pkgs.python3.override {
+            packageOverrides = final: prev: {
+              sphinx = prev.sphinx.overridePythonAttrs (old: {
+                postPatch = (old.postPatch or "") + ''
+                  substituteInPlace sphinx/builders/_epub_base.py \
+                    --replace-fail \
+                      "with ZipFile(epub_filename, 'w', ZIP_DEFLATED) as epub:" \
+                      "with ZipFile(epub_filename, 'w', ZIP_DEFLATED, strict_timestamps=False) as epub:"
+                '';
+                doCheck = false;
+              });
+              sphinxcontrib-mscgen = prev.sphinxcontrib-mscgen.overridePythonAttrs (old: {
+                patches = (old.patches or [ ]) ++ [
+                  # https://github.com/sphinx-contrib/mscgen/commit/4dfa974b8b89155649c3e737e753195ae46a8645
+                  # fix latex pdf output
+                  # Since 2014 all builders have had the `imgpath` property, resulting in
+                  # the `if hasattr(self.builder, 'imgpath'):` check being invalid.
+                  # Place outputs in the same location regardless of the output format, and
+                  # use the `format` variable directly when determing whether we need to go
+                  # through the intermediate `.eps` file format.
+                  # Remove when https://github.com/NixOS/nixpkgs/pull/602447 has landed.
+                  (pkgs.fetchpatch {
+                    url = "https://github.com/sphinx-contrib/mscgen/commit/4dfa974b8b89155649c3e737e753195ae46a8645.patch";
+                    hash = "sha256-rFePFrzO5jN9akBGmgeY1TvIX7nhdMiFXEz9gr1f/PQ=";
+                  })
+                ];
+              });
+            };
+          };
+
+          sphinx = python.withPackages (pp: [
             pp.pyenchant
             pp.recommonmark
             pp.sphinx-rtd-theme
             pp.sphinx-book-theme
             pp.sphinxcontrib-spelling
             pp.sphinxcontrib-tikz
-            (pp.sphinxcontrib-mscgen.overrideAttrs (attrs: {
-              patches = (attrs.patches or [ ]) ++ [
-                # https://github.com/sphinx-contrib/mscgen/commit/4dfa974b8b89155649c3e737e753195ae46a8645
-                # fix latex pdf output
-                # Since 2014 all builders have had the `imgpath` property, resulting in
-                # the `if hasattr(self.builder, 'imgpath'):` check being invalid.
-                # Place outputs in the same location regardless of the output format, and
-                # use the `format` variable directly when determing whether we need to go
-                # through the intermediate `.eps` file format.
-                # Remove when https://github.com/NixOS/nixpkgs/pull/602447 has landed.
-                (pkgs.fetchpatch {
-                  url = "https://github.com/sphinx-contrib/mscgen/commit/4dfa974b8b89155649c3e737e753195ae46a8645.patch";
-                  hash = "sha256-rFePFrzO5jN9akBGmgeY1TvIX7nhdMiFXEz9gr1f/PQ=";
-                })
-              ];
-            }))
+            pp.sphinxcontrib-mscgen
           ]);
 
           documentProperties = {
@@ -102,11 +117,19 @@
             nativeBuildInputs = documentProperties.inputs;
 
             buildPhase = ''
-              sphinx-build -b epub . tmp
+              runHook preBuild
+
+              sphinx-build -M epub . tmp -D epub_basename=CNP3
+
+              runHook postBuild
             '';
 
             installPhase = ''
+              runHook preInstall
+
               install -m 0644 -vD tmp/epub/CNP3.epub $out
+
+              runHook postInstall
             '';
           };
 
